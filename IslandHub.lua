@@ -8,7 +8,6 @@ local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local VIM = game:GetService("VirtualInputManager")
 local GuiService = game:GetService("GuiService")
-local CoreGui = game:GetService("CoreGui")
 
 local Alive = true
 local Conns = {}
@@ -18,7 +17,7 @@ local lastIslandHop = 0
 
 local State = {
     FarmEnabled = false,
-    TargetNames = {"ALL"}, -- Now supports a list of multiple selected mobs/bosses/islands
+    TargetNames = {"ALL"},
     OffsetX = 0,
     OffsetY = 0,
     OffsetZ = 4,
@@ -30,8 +29,7 @@ local State = {
     AutoReplay = false
 }
 
-local RayfieldRef = nil
-local BackupGuiRef = nil
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu"))()
 
 _G.IslandHubDestroy = function()
     Alive = false
@@ -42,13 +40,8 @@ _G.IslandHubDestroy = function()
         pcall(function() c:Disconnect() end)
     end
     table.clear(Conns)
-    if RayfieldRef then
-        pcall(function() RayfieldRef:Destroy() end)
-        RayfieldRef = nil
-    end
-    if BackupGuiRef then
-        pcall(function() BackupGuiRef:Destroy() end)
-        BackupGuiRef = nil
+    if Rayfield then
+        pcall(function() Rayfield:Destroy() end)
     end
     _G.IslandHubDestroy = nil
 end
@@ -75,6 +68,23 @@ local function getTargetList()
             end
         end
     end
+    return list
+end
+
+local function getToolList()
+    local list = {"Auto (Slot 1)"}
+    local seen = {["Auto (Slot 1)"] = true}
+    local function scan(container)
+        if not container then return end
+        for _, item in ipairs(container:GetChildren()) do
+            if item:IsA("Tool") and not seen[item.Name] then
+                seen[item.Name] = true
+                table.insert(list, item.Name)
+            end
+        end
+    end
+    scan(player.Character)
+    scan(player:FindFirstChild("Backpack"))
     return list
 end
 
@@ -117,7 +127,6 @@ table.insert(Conns, player.Idled:Connect(function()
     end
 end))
 
--- Helper to check if a name matches ANY of the user's selected targets
 local function matchesAnyTarget(nameLower, targets, exactOnly)
     for _, rawTarget in ipairs(targets) do
         local tLower = string.lower(rawTarget)
@@ -188,7 +197,6 @@ task.spawn(function()
                         end
                     end
                 elseif tick() - lastIslandHop >= 1.2 then
-                    -- Hop only between islands that hold any of your selected bosses/mobs
                     lastIslandHop = tick()
                     local candidates = {}
 
@@ -314,207 +322,122 @@ task.spawn(function()
     end
 end)
 
--- Load Rayfield UI (with automatic built-in fallback)
-local ok, Rayfield = pcall(function()
-    return loadstring(game:HttpGet("https://sirius.menu"))()
-end)
+-- RAYFIELD UI (Zero Typing Required)
+local Window = Rayfield:CreateWindow({
+    Name = "IslandFarm Hub",
+    LoadingTitle = "Loading IslandFarm...",
+    LoadingSubtitle = "Rayfield Edition",
+    ToggleUIKeybind = "K",
+    ConfigurationSaving = { Enabled = false },
+    KeySystem = false
+})
 
-if ok and Rayfield then
-    RayfieldRef = Rayfield
-    local Window = Rayfield:CreateWindow({
-        Name = "IslandFarm Hub",
-        LoadingTitle = "Loading IslandFarm...",
-        LoadingSubtitle = "Multi-Target Boss Edition",
-        ToggleUIKeybind = "K",
-        ConfigurationSaving = { Enabled = false },
-        KeySystem = false
-    })
+local FarmTab = Window:CreateTab("Auto Farm", 4483362458)
 
-    local FarmTab = Window:CreateTab("Auto Farm", 4483362458)
-    local TargetDropdown = FarmTab:CreateDropdown({
-        Name = "Select Mobs / Bosses / Islands (Multi-Select)",
-        Options = getTargetList(),
-        CurrentOption = {"ALL"},
-        MultipleOptions = true,
-        Callback = function(Options)
-            if not Options or #Options == 0 then
-                State.TargetNames = {"ALL"}
-            else
-                -- If user picks specific bosses while "ALL" was still checked, ignore "ALL"
-                if #Options > 1 then
-                    local filtered = {}
-                    for _, opt in ipairs(Options) do
-                        if opt ~= "ALL" then table.insert(filtered, opt) end
-                    end
-                    State.TargetNames = (#filtered > 0) and filtered or {"ALL"}
-                else
-                    State.TargetNames = Options
+local TargetDropdown = FarmTab:CreateDropdown({
+    Name = "Select Mobs / Bosses / Islands (Multi-Select)",
+    Options = getTargetList(),
+    CurrentOption = {"ALL"},
+    MultipleOptions = true,
+    Callback = function(Options)
+        if not Options or #Options == 0 then
+            State.TargetNames = {"ALL"}
+        else
+            if #Options > 1 then
+                local filtered = {}
+                for _, opt in ipairs(Options) do
+                    if opt ~= "ALL" then table.insert(filtered, opt) end
                 end
+                State.TargetNames = (#filtered > 0) and filtered or {"ALL"}
+            else
+                State.TargetNames = Options
             end
-        end,
-    })
-    FarmTab:CreateButton({
-        Name = "Refresh Mob / Boss List",
-        Callback = function()
-            TargetDropdown:Refresh(getTargetList())
-            Rayfield:Notify({Title = "Refreshed", Content = "Updated mob & boss list!", Duration = 2})
-        end,
-    })
-    FarmTab:CreateInput({
-        Name = "Preferred Tool (Blank = Slot 1)",
-        PlaceholderText = "Combat / Katana / Pickaxe",
-        RemoveTextAfterFocusLost = false,
-        Callback = function(Text) State.ToolName = Text end,
-    })
-    FarmTab:CreateToggle({
-        Name = "Enable Auto Farm",
-        CurrentValue = false,
-        Callback = function(Val) State.FarmEnabled = Val end,
-    })
-    FarmTab:CreateToggle({
-        Name = "Bring / Clump Mobs",
-        CurrentValue = true,
-        Callback = function(Val) State.BringMobs = Val end,
-    })
-
-    local PosTab = Window:CreateTab("Position", 4483362458)
-    PosTab:CreateSlider({
-        Name = "X Offset", Range = {-20, 20}, Increment = 1, CurrentValue = 0,
-        Callback = function(Val) State.OffsetX = Val end,
-    })
-    PosTab:CreateSlider({
-        Name = "Y Offset", Range = {-20, 20}, Increment = 1, CurrentValue = 0,
-        Callback = function(Val) State.OffsetY = Val end,
-    })
-    PosTab:CreateSlider({
-        Name = "Z Offset", Range = {-20, 20}, Increment = 1, CurrentValue = 4,
-        Callback = function(Val) State.OffsetZ = Val end,
-    })
-
-    local ExtraTab = Window:CreateTab("Skills & Raids", 4483362458)
-    ExtraTab:CreateInput({
-        Name = "Skill Keys", PlaceholderText = "ZXCV", RemoveTextAfterFocusLost = false,
-        Callback = function(Text) if Text ~= "" then State.SkillKeys = string.upper(Text) end end,
-    })
-    ExtraTab:CreateToggle({
-        Name = "Auto Skill Spam", CurrentValue = false,
-        Callback = function(Val) State.AutoSkill = Val end,
-    })
-    ExtraTab:CreateToggle({
-        Name = "Auto Replay (Raids)", CurrentValue = false,
-        Callback = function(Val) State.AutoReplay = Val end,
-    })
-
-    local SettingsTab = Window:CreateTab("Settings", 4483362458)
-    SettingsTab:CreateButton({
-        Name = "Destroy UI & Stop All Scripts",
-        Callback = function()
-            if _G.IslandHubDestroy then _G.IslandHubDestroy() end
-        end,
-    })
-else
-    -- Built-in zero-dependency GUI fallback (supports comma-separated targets)
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "IslandHubBackup"
-    gui.ResetOnSpawn = false
-    gui.Parent = CoreGui
-    BackupGuiRef = gui
-
-    local main = Instance.new("Frame", gui)
-    main.Size = UDim2.new(0, 260, 0, 360)
-    main.Position = UDim2.new(0.5, -130, 0.5, -180)
-    main.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-    main.BorderSizePixel = 0
-    main.Active = true
-    main.Draggable = true
-    Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
-
-    local title = Instance.new("TextLabel", main)
-    title.Size = UDim2.new(1, 0, 0, 32)
-    title.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
-    title.Text = "  IslandFarm Hub (Press K to hide)"
-    title.TextColor3 = Color3.new(1, 1, 1)
-    title.Font = Enum.Font.GothamBold
-    title.TextSize = 13
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UICorner", title).CornerRadius = UDim.new(0, 8)
-
-    table.insert(Conns, UIS.InputBegan:Connect(function(input, gp)
-        if not gp and not UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.K then
-            gui.Enabled = not gui.Enabled
         end
-    end))
+    end,
+})
 
-    local function makeBox(y, placeholder, defaultText, onChange)
-        local box = Instance.new("TextBox", main)
-        box.Size = UDim2.new(1, -20, 0, 28)
-        box.Position = UDim2.new(0, 10, 0, y)
-        box.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
-        box.TextColor3 = Color3.new(1, 1, 1)
-        box.PlaceholderText = placeholder
-        box.Text = defaultText
-        box.Font = Enum.Font.Gotham
-        box.TextSize = 12
-        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
-        box.FocusLost:Connect(function() onChange(box.Text) end)
-        return box
-    end
+local ToolDropdown = FarmTab:CreateDropdown({
+    Name = "Select Weapon / Tool",
+    Options = getToolList(),
+    CurrentOption = {"Auto (Slot 1)"},
+    MultipleOptions = false,
+    Callback = function(Options)
+        local chosen = Options[1] or "Auto (Slot 1)"
+        State.ToolName = (chosen == "Auto (Slot 1)") and "" or chosen
+    end,
+})
 
-    local function makeToggle(y, label, initial, onToggle)
-        local st = initial
-        local btn = Instance.new("TextButton", main)
-        btn.Size = UDim2.new(1, -20, 0, 28)
-        btn.Position = UDim2.new(0, 10, 0, y)
-        btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 12
-        btn.TextColor3 = Color3.new(1, 1, 1)
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+FarmTab:CreateButton({
+    Name = "Refresh Mobs, Bosses & Tools",
+    Callback = function()
+        TargetDropdown:Refresh(getTargetList())
+        ToolDropdown:Refresh(getToolList())
+        Rayfield:Notify({Title = "Refreshed", Content = "Updated targets and tools!", Duration = 2})
+    end,
+})
 
-        local function refresh()
-            btn.Text = label .. ": " .. (st and "ON" or "OFF")
-            btn.BackgroundColor3 = st and Color3.fromRGB(46, 160, 67) or Color3.fromRGB(60, 60, 70)
+FarmTab:CreateToggle({
+    Name = "Enable Auto Farm",
+    CurrentValue = false,
+    Callback = function(Val) State.FarmEnabled = Val end,
+})
+
+FarmTab:CreateToggle({
+    Name = "Bring / Clump Mobs",
+    CurrentValue = true,
+    Callback = function(Val) State.BringMobs = Val end,
+})
+
+local PosTab = Window:CreateTab("Position", 4483362458)
+
+PosTab:CreateSlider({
+    Name = "X Offset", Range = {-20, 20}, Increment = 1, CurrentValue = 0,
+    Callback = function(Val) State.OffsetX = Val end,
+})
+
+PosTab:CreateSlider({
+    Name = "Y Offset (Height)", Range = {-20, 20}, Increment = 1, CurrentValue = 0,
+    Callback = function(Val) State.OffsetY = Val end,
+})
+
+PosTab:CreateSlider({
+    Name = "Z Offset (Distance Behind)", Range = {-20, 20}, Increment = 1, CurrentValue = 4,
+    Callback = function(Val) State.OffsetZ = Val end,
+})
+
+local ExtraTab = Window:CreateTab("Skills & Raids", 4483362458)
+
+ExtraTab:CreateDropdown({
+    Name = "Select Skill Keys to Spam",
+    Options = {"Z", "X", "C", "V", "B", "F", "E", "Q", "R"},
+    CurrentOption = {"Z", "X", "C", "V"},
+    MultipleOptions = true,
+    Callback = function(Options)
+        if Options and #Options > 0 then
+            State.SkillKeys = table.concat(Options, "")
+        else
+            State.SkillKeys = ""
         end
-        refresh()
+    end,
+})
 
-        btn.MouseButton1Click:Connect(function()
-            st = not st
-            refresh()
-            onToggle(st)
-        end)
-    end
+ExtraTab:CreateToggle({
+    Name = "Auto Skill Spam",
+    CurrentValue = false,
+    Callback = function(Val) State.AutoSkill = Val end,
+})
 
-    makeBox(40, "Targets (comma-separated, e.g. Boss1,Boss2)", "ALL", function(t)
-        local list = {}
-        for part in string.gmatch(t, "([^,]+)") do
-            local trimmed = string.match(part, "^%s*(.-)%s*$")
-            if trimmed ~= "" then table.insert(list, trimmed) end
-        end
-        State.TargetNames = (#list > 0) and list or {"ALL"}
-    end)
-    makeBox(74, "Tool Name (blank = slot 1)", "", function(t) State.ToolName = t end)
-    makeBox(108, "Offset X,Y,Z (e.g. 0,0,4)", "0,0,4", function(t)
-        local x, y, z = string.match(t, "([%-%.%d]+)%s*,%s*([%-%.%d]+)%s*,%s*([%-%.%d]+)")
-        if x and y and z then
-            State.OffsetX, State.OffsetY, State.OffsetZ = tonumber(x), tonumber(y), tonumber(z)
-        end
-    end)
-    makeBox(142, "Skill Keys (e.g. ZXCV)", "ZXCV", function(t) if t ~= "" then State.SkillKeys = string.upper(t) end end)
+ExtraTab:CreateToggle({
+    Name = "Auto Replay (Raids)",
+    CurrentValue = false,
+    Callback = function(Val) State.AutoReplay = Val end,
+})
 
-    makeToggle(180, "Auto Farm", false, function(v) State.FarmEnabled = v end)
-    makeToggle(214, "Bring Mobs", true, function(v) State.BringMobs = v end)
-    makeToggle(248, "Auto Skill", false, function(v) State.AutoSkill = v end)
-    makeToggle(282, "Auto Replay", false, function(v) State.AutoReplay = v end)
+local SettingsTab = Window:CreateTab("Settings", 4483362458)
 
-    local destroyBtn = Instance.new("TextButton", main)
-    destroyBtn.Size = UDim2.new(1, -20, 0, 30)
-    destroyBtn.Position = UDim2.new(0, 10, 0, 320)
-    destroyBtn.BackgroundColor3 = Color3.fromRGB(185, 45, 45)
-    destroyBtn.Text = "Destroy UI & Stop All"
-    destroyBtn.TextColor3 = Color3.new(1, 1, 1)
-    destroyBtn.Font = Enum.Font.GothamBold
-    destroyBtn.TextSize = 12
-    Instance.new("UICorner", destroyBtn).CornerRadius = UDim.new(0, 6)
-    destroyBtn.MouseButton1Click:Connect(function()
+SettingsTab:CreateButton({
+    Name = "Destroy UI & Stop All Scripts",
+    Callback = function()
         if _G.IslandHubDestroy then _G.IslandHubDestroy() end
-    end)
-end
+    end,
+})
